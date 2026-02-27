@@ -1,0 +1,232 @@
+{
+    "definition": {
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "triggers": {
+            "Recurrence": {
+                "recurrence": {
+                    "interval": 1,
+                    "frequency": "Week",
+                    "schedule": {
+                        "weekDays": [
+                            "Sunday"
+                        ],
+                        "hours": [
+                            21
+                        ],
+                        "minutes": [
+                            0
+                        ]
+                    },
+                    "timeZone": "W. Europe Standard Time"
+                },
+                "evaluatedRecurrence": {
+                    "interval": 1,
+                    "frequency": "Week",
+                    "schedule": {
+                        "weekDays": [
+                            "Sunday"
+                        ],
+                        "hours": [
+                            21
+                        ],
+                        "minutes": [
+                            0
+                        ]
+                    },
+                    "timeZone": "W. Europe Standard Time"
+                },
+                "type": "Recurrence"
+            }
+        },
+        "actions": {
+            "HTTP": {
+                "runAfter": {},
+                "type": "Http",
+                "inputs": {
+                    "uri": "https://management.azure.com/subscriptions/fd09e454-a13e-4e8c-a00e-a54b1385e2bd/providers/Microsoft.CostManagement/query?api-version=2023-03-01",
+                    "method": "POST",
+                    "headers": {
+                        "Content-Type": "application/json"
+                    },
+                    "body": {
+                        "type": "ActualCost",
+                        "timeframe": "Custom",
+                        "timePeriod": {
+                            "from": "@{formatDateTime(addDays(utcNow(), -6), 'yyyy-MM-ddT00:00:00Z')}",
+                            "to": "@{formatDateTime(utcNow(), 'yyyy-MM-ddT23:59:59Z')}"
+                        },
+                        "dataset": {
+                            "granularity": "None",
+                            "aggregation": {
+                                "totalCost": {
+                                    "name": "PreTaxCost",
+                                    "function": "Sum"
+                                }
+                            },
+                            "grouping": [
+                                {
+                                    "type": "Dimension",
+                                    "name": "ResourceGroupName"
+                                }
+                            ]
+                        }
+                    },
+                    "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://management.azure.com"
+                    }
+                }
+            },
+            "Parse_JSON": {
+                "runAfter": {
+                    "HTTP": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "ParseJson",
+                "inputs": {
+                    "content": "@body('HTTP')",
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "properties": {
+                                "type": "object",
+                                "properties": {
+                                    "rows": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": [
+                                                    "number",
+                                                    "string",
+                                                    "string"
+                                                ]
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "Select": {
+                "runAfter": {
+                    "Parse_JSON": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Select",
+                "inputs": {
+                    "from": "@body('Parse_JSON')?['properties']?['rows']",
+                    "select": {
+                        "Cost": "@item()[0]",
+                        "ResourceGroup": "@item()[1]"
+                    }
+                }
+            },
+            "Sort_array": {
+                "runAfter": {
+                    "Select": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Compose",
+                "inputs": "@reverse(sort(body('Select'),'Cost'))"
+            },
+            "Initialize_variables": {
+                "runAfter": {
+                    "Sort_array": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "InitializeVariable",
+                "inputs": {
+                    "variables": [
+                        {
+                            "name": "CostReportHtml",
+                            "type": "string",
+                            "value": "<html><body><h2>Azure Consumption (this week)</h2><table border=\"1\" style=\"border-collapse: collapse;\"><tr><th>Resourcegroup</th><th>Costs (EUR)</th></tr>"
+                        }
+                    ]
+                }
+            },
+            "For_each": {
+                "foreach": "@outputs('Sort_array')",
+                "actions": {
+                    "Append_to_string_variable": {
+                        "type": "AppendToStringVariable",
+                        "inputs": {
+                            "name": "CostReportHtml",
+                            "value": "<tr><td>@{items('For_each')?['ResourceGroup']}</td><td>€@{formatNumber(float(coalesce(items('For_each')?['Cost'],0)),'N2')}</td></tr>"
+                        }
+                    }
+                },
+                "runAfter": {
+                    "Initialize_variables": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Foreach"
+            },
+            "Append_to_string_variable_1": {
+                "runAfter": {
+                    "For_each": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "AppendToStringVariable",
+                "inputs": {
+                    "name": "CostReportHtml",
+                    "value": "</table></body></html>"
+                }
+            },
+            "Send_an_email_(V2)": {
+                "runAfter": {
+                    "Append_to_string_variable_1": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['office365-1']['connectionId']"
+                        }
+                    },
+                    "method": "post",
+                    "body": {
+                        "To": "info@justinverstijnen.nl",
+                        "Subject": "Azure Consumption of this week",
+                        "Body": "@{variables('CostReportHtml')}",
+                        "Importance": "Normal",
+                        "IsHtml": true
+                    },
+                    "path": "/v2/Mail"
+                }
+            }
+        },
+        "outputs": {},
+        "parameters": {
+            "$connections": {
+                "type": "Object",
+                "defaultValue": {}
+            }
+        }
+    },
+    "parameters": {
+        "$connections": {
+            "type": "Object",
+            "value": {
+                "office365-1": {
+                    "id": "/subscriptions/fd09e454-a13e-4e8c-a00e-a54b1385e2bd/providers/Microsoft.Web/locations/westeurope/managedApis/office365",
+                    "connectionId": "/subscriptions/fd09e454-a13e-4e8c-a00e-a54b1385e2bd/resourceGroups/rg-jv-logicappcostmanagementpayg/providers/Microsoft.Web/connections/office365-1",
+                    "connectionName": "office365-1",
+                    "connectionProperties": {}
+                }
+            }
+        }
+    }
+}
